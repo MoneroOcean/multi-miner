@@ -3,7 +3,7 @@
 const net = require("net");
 const tls = require("tls");
 const { createJsonLineParser, formatProtocolLog, stringifyLine } = require("./json-lines");
-const { parsePoolAddress } = require("./config");
+const { normalizeTlsFingerprint, parsePoolAddress } = require("./config");
 
 function poolAlgoName(config, algo) {
   if (algo !== "kawpow") return algo;
@@ -42,20 +42,33 @@ function connectPool(options) {
     return null;
   }
 
-  const socket = parsed.tls
+  let socket = null;
+  let notified = false;
+  let isPoolOk = false;
+  let admitted = false;
+  const failover = (reason) => {
+    if (notified) return;
+    notified = true;
+    if (logger) logger.err(`Pool (${  poolLabel  }) ${  reason}`);
+    if (socket) socket.destroy();
+    options.onError(poolNum);
+  };
+
+  const configuredFingerprint = config.tls_fingerprint;
+  const fingerprint = normalizeTlsFingerprint(configuredFingerprint);
+  if (configuredFingerprint !== null && typeof configuredFingerprint !== "undefined" && !fingerprint) {
+    process.nextTick(() => failover("has an invalid TLS certificate fingerprint"));
+    return null;
+  }
+  if (fingerprint && !parsed.tls) {
+    process.nextTick(() => failover("requires TLS when a certificate fingerprint is configured"));
+    return null;
+  }
+
+  socket = parsed.tls
     ? tls.connect(parsed.port, parsed.host, { rejectUnauthorized: Boolean(config.tls_reject_unauthorized) })
     : net.connect(parsed.port, parsed.host);
 
-  socket.on("connect", () => {
-    writePoolSocket(socket, {
-      id: 1,
-      jsonrpc: "2.0",
-      method: "login",
-      params: poolLoginParams(config, options.agent),
-    }, logger, options.debug);
-  });
-
-  let isPoolOk = false;
   const parser = createJsonLineParser((json) => {
     if (options.debug && logger) logger.log(`Pool message: ${  formatProtocolLog(json)}`);
     if (!isPoolOk && (json.error === null || typeof json.error === "undefined")) {
@@ -75,24 +88,37 @@ function connectPool(options) {
     if (logger) logger.err(`Can't parse message from the pool (${  poolLabel  }, ${  Buffer.byteLength(message)  } bytes): ${  error.message}`);
   });
 
-  socket.on("data", (msg) => parser.push(msg));
-  let notified = false;
+  socket.on("data", (msg) => {
+    if (admitted && !notified) parser.push(msg);
+  });
   // Drive failover/reconnect exactly once when the pool connection ends. The "end" path previously
   // only acted before login; a graceful post-login FIN (pool restart/maintenance/idle) merely logged,
   // so mm.js was never told, the dead socket stayed as currPoolSocket, and the miner was silently
   // orphaned (no jobs, no reconnect). Route "end" and "error" through one guard so they cannot
   // double-fire. Deliberately NOT "close": it also fires on mm.js's own destroy during a pool switch,
   // which must not trigger failover.
-  const failover = (reason) => {
-    if (notified) return;
-    notified = true;
-    socket.destroy();
-    if (logger) logger.err(`Pool (${  poolLabel  }) ${  reason}`);
-    options.onError(poolNum);
-  };
   socket.on("end", () => failover(isPoolOk ? "socket closed" : "socket closed before sending first job"));
   socket.on("error", () => failover("socket error"));
+  socket.once(parsed.tls ? "secureConnect" : "connect", () => {
+    if (notified || socket.destroyed) return;
+    if (fingerprint && !matchesTlsFingerprint(socket, fingerprint)) {
+      failover("TLS certificate fingerprint mismatch");
+      return;
+    }
+    admitted = true;
+    writePoolSocket(socket, {
+      id: 1,
+      jsonrpc: "2.0",
+      method: "login",
+      params: poolLoginParams(config, options.agent),
+    }, logger, options.debug);
+  });
   return socket;
+}
+
+function matchesTlsFingerprint(socket, expected) {
+  const certificate = socket.getPeerCertificate();
+  return Boolean(certificate && normalizeTlsFingerprint(certificate.fingerprint256) === expected);
 }
 
 function writePoolSocket(socket, message, logger, debug) {

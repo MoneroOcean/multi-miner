@@ -104,6 +104,7 @@ Useful options:
 | Option | Description |
 | --- | --- |
 | `--pool=<host:port>` (`-p`) | Adds a pool. Use `sslPORT` or `tlsPORT` for TLS. |
+| `--tls-fingerprint=<sha256>` | Pin the TLS server's leaf-certificate SHA-256 fingerprint. |
 | `--host=<hostname>` | Local miner bind host. Default: `127.0.0.1`. |
 | `--port=<number>` | Local miner bind port. Default: `3333`. |
 | `--user=<wallet>` (`-u`) | Pool login. Uses first miner login if omitted. |
@@ -118,6 +119,15 @@ Useful options:
 | `--diagnostics` | Validate config and exit. |
 | `--quiet` (`-q`), `--verbose` (`-v`), `--debug` | Logging verbosity. |
 | `--log=<file>`, `--no-config-save`, `--help` | Log file, skip config save, usage. |
+
+`tls_fingerprint` in `mm.json` (or `--tls-fingerprint`) accepts 64 hexadecimal
+characters or 32 colon-separated bytes and is normalized case-insensitively. It
+is the SHA-256 fingerprint of the leaf certificate's DER bytes, and every pool
+must use TLS when a pin is configured. The existing default
+`tls_reject_unauthorized: false` continues to allow self-signed pool certificates;
+with a pin, only the matching certificate is accepted. If
+`tls_reject_unauthorized` is set to `true`, normal CA and hostname verification
+is also required—the pin does not disable it.
 
 Current MoneroOcean GPU algorithms covered by Multi-Miner metadata include
 `autolykos2`, `c29`, `cn/gpu`, `etchash`, `kawpow`, and `pearlhash`.

@@ -24,6 +24,7 @@ function createDefaultConfig() {
     // its TLS stratum ports (CN=mining.proxy) — validating by default would break the connection. Set
     // true only for pools with CA-signed certs to harden against on-path MITM.
     tls_reject_unauthorized: false,
+    tls_fingerprint: null,
   };
 }
 
@@ -48,6 +49,7 @@ function printHelp(stream) {
     "Options:",
     "\t--proc_title=<title> (-t):     \t<title> to use as the process.title (default: mm)",
     "\t--pool=<pool> (-p):            \t<pool> is in pool_address:pool_port format, where pool_port can be <port_number> or ssl<port_number>",
+    "\t--tls-fingerprint=<sha256>:    \tpin the TLS leaf certificate SHA-256 fingerprint",
     "\t--host=<hostname>:             \tdefines host that will be used for miner connections (localhost 127.0.0.1 by default)",
     "\t--port=<number>:               \tdefines port that will be used for miner connections (3333 by default)",
     "\t--user=<wallet> (-u):          \t<wallet> to use as pool user login (will be taken from the first miner otherwise)",
@@ -84,6 +86,7 @@ function loadConfigFile(fileName, config, logger) {
       throw new Error("top-level JSON value must be an object");
     }
     Object.assign(config, parsed);
+    canonicalizeTlsFingerprint(config);
     if (!config.pools) config.pools = [];
     if (!config.algos) config.algos = {};
     if (!config.algo_perf) config.algo_perf = {};
@@ -208,6 +211,10 @@ const OPTION_HANDLERS = [
   option(/^--hashrate_watchdog=(.+)$/, (state, match) => setPercent(state.config, "hashrate_watchdog", match[1])),
   option(/^--miner_stdin$/, (state) => { state.flags.minerStdin = true; }),
   option(/^(?:--pool|-p)=(.+)$/, (state, match) => addPool(state.config, match[1], state.logger, state.flags.verbose)),
+  option(/^--tls-fingerprint(?:=(.*))?$/, (state, match) => {
+    state.config.tls_fingerprint = match[1] === undefined ? "" : match[1];
+    canonicalizeTlsFingerprint(state.config);
+  }),
   option(/^--host=(.+)$/, (state, match) => { state.config.miner_host = match[1]; }),
   option(/^--port=(\d+)$/, (state, match) => { state.config.miner_port = Number.parseInt(match[1], 10); }),
   option(/^(?:--user|-u)=(.+)$/, (state, match) => { state.config.user = match[1]; }),
@@ -219,6 +226,19 @@ const OPTION_HANDLERS = [
 ];
 
 function option(regex, apply) { return { regex, apply }; }
+
+function normalizeTlsFingerprint(value) {
+  if (typeof value !== "string") return null;
+  const compact = /^[\da-f]{64}$/i.test(value)
+    ? value
+    : /^(?:[\da-f]{2}:){31}[\da-f]{2}$/i.test(value) ? value.replace(/:/g, "") : null;
+  return compact ? compact.toLowerCase() : null;
+}
+
+function canonicalizeTlsFingerprint(config) {
+  const normalized = normalizeTlsFingerprint(config.tls_fingerprint);
+  if (normalized) config.tls_fingerprint = normalized;
+}
 
 function setInt(object, key, value) {
   const number = numberValue(value, Number.parseInt);
@@ -264,6 +284,7 @@ module.exports = {
   createDefaultConfig,
   createDefaultFlags,
   loadConfigFile,
+  normalizeTlsFingerprint,
   parseArgs,
   parsePoolAddress,
   printHelp,

@@ -8,7 +8,8 @@ const { describe, it } = require("node:test");
 
 const { BENCH_ALGOS, CURRENT_GPU_ALGOS, algoAliases, benchAlgoDeps, localAlgoPerf, normalizePoolAlgo } = require("../src/algorithms");
 const { parseCommand } = require("../src/command");
-const { parseArgs, parsePoolAddress } = require("../src/config");
+const { createDefaultConfig, parseArgs, parsePoolAddress } = require("../src/config");
+const { validateConfig } = require("../src/diagnostics");
 const { createJsonLineParser, formatProtocolLog, stringifyLine } = require("../src/json-lines");
 const { baseParseOptions } = require("./common/helpers");
 
@@ -49,7 +50,46 @@ describe("config and CLI", () => {
     assert.equal(parsePoolAddress("host:not-a-port"), null);
     assert.equal(parsePoolAddress("too:many:parts"), null);
   });
+
+  it("normalizes XMRig-style and colon-delimited TLS SHA-256 fingerprints", () => {
+    const plain = "AB".repeat(32);
+    const colonDelimited = Array.from({ length: 32 }, (_, index) => (index + 1).toString(16).padStart(2, "0").toUpperCase()).join(":");
+    assert.equal(parseArgs([`--tls-fingerprint=${  plain}`], baseParseOptions()).config.tls_fingerprint, plain.toLowerCase());
+    assert.equal(parseArgs([`--tls-fingerprint=${  colonDelimited}`], baseParseOptions()).config.tls_fingerprint,
+      Array.from({ length: 32 }, (_, index) => (index + 1).toString(16).padStart(2, "0")).join(""));
+  });
+
+  it("rejects malformed TLS fingerprints and pins configured for a plaintext pool", () => {
+    const malformed = parseArgs(["--tls-fingerprint=not-a-fingerprint"], baseParseOptions()).config;
+    assert.ok(validateConfig(malformed).errors.some((error) => /tls_fingerprint must be/.test(error)));
+    const empty = parseArgs(["--tls-fingerprint"], baseParseOptions()).config;
+    assert.ok(validateConfig(empty).errors.some((error) => /tls_fingerprint must be/.test(error)));
+
+    const plaintext = createDefaultTlsConfig("pool.test:3333");
+    assert.ok(validateConfig(plaintext).errors.some((error) => /requires every configured pool to use TLS/.test(error)));
+
+    const tlsOnly = createDefaultTlsConfig("pool.test:ssl443");
+    assert.equal(validateConfig(tlsOnly).errors.some((error) => /tls_fingerprint/.test(error)), false);
+  });
+
+  it("normalizes a fingerprint loaded from JSON", (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mm-tls-pin-config-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const parts = Array.from({ length: 32 }, (_, index) => (index + 1).toString(16).padStart(2, "0").toUpperCase());
+    const fingerprint = parts.join(":");
+    fs.writeFileSync(path.join(dir, "mm.json"), JSON.stringify({ tls_fingerprint: fingerprint }));
+    const parsed = parseArgs([], baseParseOptions({ cwd: dir }));
+    assert.equal(parsed.config.tls_fingerprint, parts.join("").toLowerCase());
+  });
 });
+
+function createDefaultTlsConfig(pool) {
+  const config = createDefaultConfig();
+  config.pools = [pool];
+  config.algos = { "rx/0": "miner" };
+  config.tls_fingerprint = "ab".repeat(32);
+  return config;
+}
 
 describe("command parsing", () => {
   it("keeps quoted paths and arguments intact", () => {
