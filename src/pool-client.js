@@ -56,7 +56,7 @@ function connectPool(options) {
 
   const configuredFingerprint = config.tls_fingerprint;
   const fingerprint = normalizeTlsFingerprint(configuredFingerprint);
-  if (configuredFingerprint !== null && typeof configuredFingerprint !== "undefined" && !fingerprint) {
+  if (configuredFingerprint != null && !fingerprint) {
     process.nextTick(() => failover("has an invalid TLS certificate fingerprint"));
     return null;
   }
